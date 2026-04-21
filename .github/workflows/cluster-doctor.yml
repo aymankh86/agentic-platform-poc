@@ -1,0 +1,81 @@
+# Act 3: Cluster Doctor
+# Triggered manually or by an Argo CD webhook when a deployment degrades.
+name: Cluster Doctor
+
+on:
+  # Manual trigger for demo purposes
+  workflow_dispatch:
+    inputs:
+      namespace:
+        description: "Kubernetes namespace"
+        required: true
+        default: "demo-app"
+      app_name:
+        description: "Application name"
+        required: true
+        default: "demo-app"
+
+  # In production: triggered by Argo CD webhook
+  repository_dispatch:
+    types: [argocd-degraded]
+
+jobs:
+  diagnose:
+    name: Diagnose Cluster Failure
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write       # to create a PR with the fix
+      pull-requests: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r cluster-doctor/requirements.txt
+
+      - name: Configure kubectl
+        # In production: use Workload Identity Federation (no static credentials)
+        # For the POC: kubeconfig is stored as a secret
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBECONFIG_B64 }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Run Cluster Doctor
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          NAMESPACE="${{ github.event.inputs.namespace || github.event.client_payload.namespace }}"
+          APP="${{ github.event.inputs.app_name || github.event.client_payload.app_name }}"
+          python cluster-doctor/doctor.py --namespace "$NAMESPACE" --app "$APP"
+
+      - name: Create PR with proposed fix
+        if: hashFiles('/tmp/proposed_fix_*.json') != ''
+        run: |
+          git config user.name "cluster-doctor[bot]"
+          git config user.email "cluster-doctor@noreply"
+
+          BRANCH="fix/cluster-doctor-$(date +%Y%m%d-%H%M%S)"
+          git checkout -b "$BRANCH"
+
+          # Copy any proposed fix files into the repo
+          cp /tmp/proposed_fix_*.json proposed-fixes/ 2>/dev/null || true
+          mkdir -p proposed-fixes
+          cp /tmp/proposed_fix_*.json proposed-fixes/ 2>/dev/null || true
+
+          git add proposed-fixes/
+          git commit -m "chore: cluster doctor proposed fix $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push origin "$BRANCH"
+
+          gh pr create \
+            --title "fix: Cluster Doctor proposed fix for degraded deployment" \
+            --body "$(cat /tmp/proposed_fix_*.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(f\"## Cluster Doctor Fix Proposal\n\n**Issue:** {d[\"issue_summary\"]}\n\n**Explanation:** {d[\"explanation\"]}\n\n```yaml\n{d[\"yaml_patch\"]}\n```\n\n> :warning: This fix was proposed by the Cluster Doctor agent. Review carefully before merging.\")')" \
+            --head "$BRANCH" \
+            --base main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

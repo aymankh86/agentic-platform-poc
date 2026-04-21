@@ -1,0 +1,36 @@
+# This manifest intentionally introduces failures for the Cluster Doctor demo.
+# It sets a non-existent image tag and wrong resource limits to trigger CrashLoopBackOff / ImagePullBackOff.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-app
+  namespace: demo-app
+  labels:
+    app: demo-app
+    version: "2.0.0-broken"
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: demo-app
+  template:
+    metadata:
+      labels:
+        app: demo-app
+    spec:
+      containers:
+        - name: demo-app
+          image: demo-app:nonexistent-tag   # <-- bad image tag
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+          env:
+            - name: APP_VERSION
+              value: "2.0.0-broken"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "10Mi"
+            limits:
+              cpu: "10m"
+              memory: "10Mi"            # <-- too-tight limits to cause OOMKill

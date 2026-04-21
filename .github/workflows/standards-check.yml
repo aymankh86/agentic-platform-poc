@@ -1,0 +1,63 @@
+# Act 2: Standards Enforcement
+# Runs on every push to validate that k8s manifests meet platform standards.
+name: Standards Check
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate-manifests:
+    name: Validate Kubernetes Manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kubeval
+        run: |
+          curl -sL https://github.com/instrumenta/kubeval/releases/latest/download/kubeval-linux-amd64.tar.gz \
+            | tar xz && sudo mv kubeval /usr/local/bin/
+
+      - name: Validate k8s manifests
+        run: kubeval k8s/*.yaml --ignore-missing-schemas
+
+      - name: Check resource limits are set
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, yaml
+
+          issues = []
+          for path in glob.glob("k8s/*.yaml"):
+              with open(path) as f:
+                  docs = list(yaml.safe_load_all(f))
+              for doc in docs:
+                  if not doc or doc.get("kind") != "Deployment":
+                      continue
+                  containers = doc["spec"]["template"]["spec"].get("containers", [])
+                  for c in containers:
+                      if not c.get("resources", {}).get("limits"):
+                          issues.append(f"{path}: container '{c['name']}' missing resource limits")
+                      if not c.get("livenessProbe"):
+                          issues.append(f"{path}: container '{c['name']}' missing livenessProbe")
+                      if not c.get("readinessProbe"):
+                          issues.append(f"{path}: container '{c['name']}' missing readinessProbe")
+
+          if issues:
+              print("Standards violations found:")
+              for i in issues:
+                  print(f"  - {i}")
+              sys.exit(1)
+          else:
+              print("All manifests pass standards checks.")
+          EOF
+
+  lint-dockerfiles:
+    name: Lint Dockerfiles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: app/Dockerfile
